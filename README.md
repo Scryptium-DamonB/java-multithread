@@ -1,6 +1,6 @@
 # java-multithread
 
-Compare searching the same server access log with one thread and two threads.
+Compare searching the same server access log with one, two, three, or four threads.
 Requires JDK 17 or newer; no dependencies or build tool are needed.
 
 ## Run
@@ -10,13 +10,14 @@ From the repository root:
 ```sh
 mkdir -p build
 javac -d build GenerateLog.java LogSearch.java LogSearchTest.java
-java -cp build LogSearch both log/server.log 203.0.113.42
+java -cp build LogSearch log/server.log 203.0.113.42
 ```
 
-Use `single` or `parallel` instead of `both` to run just one implementation.
-Supply a different IP address as the final argument to search for it.
-Each mode prints every matching line number, a match count, and a final
-`Search time: ... ms` line. The IP field must match exactly, not as a substring.
+The program prompts for how many runs to perform for each thread count, then
+prints a table with one runtime column per thread count and the average at the
+bottom of each column. It also prints the matching line numbers and match count.
+Supply a different IP address as the final argument to search for it. The IP
+field must match exactly, not as a substring.
 
 ## Log data
 
@@ -44,25 +45,24 @@ GitHub's 100 MiB file limit if you intend to commit them.
 
 ## How the comparison works
 
-Both modes stream UTF-8 lines from disk and use the same search routine. The
-single-threaded mode searches the entire file. The two-threaded mode splits
-the file approximately in half **by byte size**, advancing the midpoint to
-the next complete line boundary. Each worker opens its own bounded stream;
-no line is missed or processed twice. Results are combined in file order using
-the line numbers stored in the log. Do not modify the log during a search.
+All four configurations stream UTF-8 lines from disk and use the same search
+routine. The file is divided into approximately equal **byte-size** ranges,
+with each split advanced to a complete line boundary. Each worker opens its
+own bounded stream; no line is missed or processed twice. Results are combined
+in file order using the line numbers stored in the log. Do not modify the log
+during a search.
 
 Timing uses `System.nanoTime()` and includes opening, reading, matching, and
-collecting results. For two threads it also includes locating the boundary,
-creating the workers, waiting for them, combining results, and requesting
-worker shutdown. Printing matches and generating the log are excluded.
+collecting results. It also includes locating the boundaries, creating the
+workers, waiting for them, combining results, and requesting worker shutdown.
+Printing matches and generating the log are excluded.
 
-**Two threads are not guaranteed to be faster.** Disk bandwidth, filesystem
+**More threads are not guaranteed to be faster.** Disk bandwidth, filesystem
 cache, CPU availability, garbage collection, and thread startup affect results.
-`both` always runs single-threaded first, so the second search may benefit from
-cached data and JVM warmup. Repeat separate runs in alternating order and use
-several measurements rather than treating one run as a benchmark. The supplied
-log is large enough to exercise file reading without printing millions of hits;
-increase its size if searches are too short on your machine.
+Each run tests the configurations in order from one to four threads, so later
+searches may benefit from cached data and JVM warmup. The supplied log is large
+enough to exercise file reading without printing millions of hits; increase its
+size if searches are too short on your machine.
 
 ## Checks
 
