@@ -125,7 +125,7 @@ public class LogSearch {
             }
             return matches;
         } finally {
-            workers.shutdown();
+            workers.shutdownNow();
         }
     }
 
