@@ -14,73 +14,140 @@ import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Scanner;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 public class LogSearch {
-    public static void main(String[] args)
-            throws IOException, InterruptedException, ExecutionException {
-        if (args.length != 3
-                || !(args[0].equals("single") || args[0].equals("parallel") || args[0].equals("both"))) {
-            throw new IllegalArgumentException(
-                "Usage: java LogSearch <single|parallel|both> <log-file> <ip-address>");
-        }
-        Path log = Path.of(args[1]);
-        if (!args[0].equals("parallel")) {
-            run("Single thread", log, args[2], false);
-        }
-        if (!args[0].equals("single")) {
-            run("Two threads", log, args[2], true);
-        }
-    }
+    private static final int MAX_THREADS = 4;
 
-    private static void run(String label, Path log, String ip, boolean parallel)
-            throws IOException, InterruptedException, ExecutionException {
-        long start = System.nanoTime();
-        List<Long> matches = parallel ? searchParallel(log, ip) : searchSingle(log, ip);
-        double milliseconds = (System.nanoTime() - start) / 1_000_000.0;
-
-        System.out.println(label + ":");
-        for (long line : matches) {
-            System.out.printf("Found %s at line %d%n", ip, line);
+    public static void main(String[] args) throws Exception {
+        if (args.length != 2) {
+            throw new IllegalArgumentException("Usage: java LogSearch <log-file> <ip-address>");
         }
-        System.out.printf("Matches: %d%n", matches.size());
-        System.out.printf(Locale.ROOT, "Search time: %.3f ms%n", milliseconds);
-    }
 
-    static List<Long> searchSingle(Path log, String ip) throws IOException {
-        return searchRange(log, ip, 0, Files.size(log));
-    }
+        int runs = promptForRuns();
+        Path log = Path.of(args[0]);
+        String ip = args[1];
+        double[][] times = new double[runs][MAX_THREADS];
+        List<Long> expectedMatches = null;
 
-    static List<Long> searchParallel(Path log, String ip)
-            throws IOException, InterruptedException, ExecutionException {
-        long size = Files.size(log);
-        long midpoint;
-        try (RandomAccessFile file = new RandomAccessFile(log.toFile(), "r")) {
-            // Move the byte midpoint to a line boundary, so no line is split or searched twice.
-            if (size == 0) {
-                midpoint = 0;
-            } else {
-                file.seek(size / 2 == 0 ? 0 : size / 2 - 1);
-                if (size / 2 != 0 && file.read() != '\n') {
-                    file.readLine();
+        for (int run = 0; run < runs; run++) {
+            for (int threadCount = 1; threadCount <= MAX_THREADS; threadCount++) {
+                long start = System.nanoTime();
+                List<Long> matches = search(log, ip, threadCount);
+                times[run][threadCount - 1] = (System.nanoTime() - start) / 1_000_000.0;
+                if (expectedMatches == null) {
+                    expectedMatches = matches;
+                } else if (!expectedMatches.equals(matches)) {
+                    throw new IllegalStateException(
+                        threadCount + "-thread search returned different matches.");
                 }
-                midpoint = file.getFilePointer();
             }
         }
 
-        ExecutorService workers = Executors.newFixedThreadPool(2);
+        printResults(times);
+        System.out.printf("%nMatches for %s: %d%n", ip, expectedMatches.size());
+        for (long line : expectedMatches) {
+            System.out.printf("Found %s at line %d%n", ip, line);
+        }
+    }
+
+    private static int promptForRuns() {
+        try (Scanner input = new Scanner(System.in)) {
+            while (true) {
+                System.out.print("How many runs should be performed for each thread count? ");
+                if (!input.hasNextLine()) {
+                    throw new IllegalArgumentException("A positive run count is required.");
+                }
+                String value = input.nextLine().trim();
+                try {
+                    int runs = Integer.parseInt(value);
+                    if (runs > 0) {
+                        return runs;
+                    }
+                } catch (NumberFormatException ignored) {
+                    // Re-prompt for non-numeric input.
+                }
+                System.out.println("Enter a positive whole number.");
+            }
+        }
+    }
+
+    private static void printResults(double[][] times) {
+        System.out.printf("%n%-6s |", "Run");
+        for (int threadCount = 1; threadCount <= MAX_THREADS; threadCount++) {
+            System.out.printf(" %12s |", threadCount + " thread" + (threadCount == 1 ? "" : "s"));
+        }
+        System.out.println();
+        System.out.println("-".repeat(69));
+
+        double[] totals = new double[MAX_THREADS];
+        for (int run = 0; run < times.length; run++) {
+            System.out.printf("%-6d |", run + 1);
+            for (int thread = 0; thread < MAX_THREADS; thread++) {
+                System.out.printf(Locale.ROOT, " %9.3f ms |", times[run][thread]);
+                totals[thread] += times[run][thread];
+            }
+            System.out.println();
+        }
+
+        System.out.println("-".repeat(69));
+        System.out.printf("%-6s |", "Avg");
+        for (double total : totals) {
+            System.out.printf(Locale.ROOT, " %9.3f ms |", total / times.length);
+        }
+        System.out.println();
+    }
+
+    static List<Long> search(Path log, String ip, int threadCount)
+            throws IOException, InterruptedException, ExecutionException {
+        if (threadCount < 1 || threadCount > MAX_THREADS) {
+            throw new IllegalArgumentException("Thread count must be between 1 and 4.");
+        }
+
+        long size = Files.size(log);
+        long[] boundaries = findBoundaries(log, size, threadCount);
+        ExecutorService workers = Executors.newFixedThreadPool(threadCount);
         try {
-            Future<List<Long>> first = workers.submit(() -> searchRange(log, ip, 0, midpoint));
-            Future<List<Long>> second = workers.submit(() -> searchRange(log, ip, midpoint, size));
-            List<Long> matches = new ArrayList<>(first.get());
-            matches.addAll(second.get());
+            List<Future<List<Long>>> results = new ArrayList<>();
+            for (int i = 0; i < threadCount; i++) {
+                long start = boundaries[i];
+                long end = boundaries[i + 1];
+                results.add(workers.submit(() -> searchRange(log, ip, start, end)));
+            }
+
+            List<Long> matches = new ArrayList<>();
+            for (Future<List<Long>> result : results) {
+                matches.addAll(result.get());
+            }
             return matches;
         } finally {
-            workers.shutdownNow();
+            workers.shutdown();
         }
+    }
+
+    private static long[] findBoundaries(Path log, long size, int threadCount)
+            throws IOException {
+        long[] boundaries = new long[threadCount + 1];
+        boundaries[threadCount] = size;
+        try (RandomAccessFile file = new RandomAccessFile(log.toFile(), "r")) {
+            for (int i = 1; i < threadCount; i++) {
+                long target = (size / threadCount) * i + (size % threadCount) * i / threadCount;
+                if (target == 0) {
+                    boundaries[i] = 0;
+                    continue;
+                }
+                file.seek(target - 1);
+                if (file.read() != '\n') {
+                    file.readLine();
+                }
+                boundaries[i] = file.getFilePointer();
+            }
+        }
+        return boundaries;
     }
 
     private static List<Long> searchRange(Path log, String ip, long start, long end)
@@ -111,7 +178,7 @@ public class LogSearch {
         return matches;
     }
 
-    // Bound the underlying stream before buffering, so each worker reads only its own half.
+    // Bound the underlying stream before buffering, so each worker reads only its own range.
     private static class RangeInputStream extends FilterInputStream {
         private long remaining;
 

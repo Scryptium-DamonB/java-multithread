@@ -29,6 +29,8 @@ public class LogSearchTest {
                 check(log, contents.toString(), expected);
                 check(log, contents.substring(0, contents.length() - 1), expected);
             }
+            checkInvalidThreadCount(log, 0);
+            checkInvalidThreadCount(log, 5);
             System.out.println("All log search tests passed.");
         } finally {
             Files.deleteIfExists(log);
@@ -41,11 +43,21 @@ public class LogSearchTest {
 
     private static void check(Path log, String contents, List<Long> expected) throws Exception {
         Files.writeString(log, contents, StandardCharsets.UTF_8);
-        List<Long> single = LogSearch.searchSingle(log, "203.0.113.42");
-        List<Long> parallel = LogSearch.searchParallel(log, "203.0.113.42");
-        if (!single.equals(parallel) || !single.equals(expected)) {
-            throw new AssertionError("Expected " + expected + ", single=" + single
-                + ", parallel=" + parallel);
+        for (int threadCount = 1; threadCount <= 4; threadCount++) {
+            List<Long> actual = LogSearch.search(log, "203.0.113.42", threadCount);
+            if (!actual.equals(expected)) {
+                throw new AssertionError("Expected " + expected + ", "
+                    + threadCount + " threads=" + actual);
+            }
+        }
+    }
+
+    private static void checkInvalidThreadCount(Path log, int threadCount) throws Exception {
+        try {
+            LogSearch.search(log, "203.0.113.42", threadCount);
+            throw new AssertionError("Expected invalid thread count " + threadCount + " to fail.");
+        } catch (IllegalArgumentException expected) {
+            // Expected: only one through four workers are supported.
         }
     }
 }
